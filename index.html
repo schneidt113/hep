@@ -1640,55 +1640,64 @@ function exportJSON() {
 }
 
 function downloadGHAction() {
-  const yaml = `name: Veille HEP-VS — Alerte hebdomadaire
+  // Le YAML est construit par concaténation pour éviter que JS n'interprète ${{ }} comme template literals
+  const exprCount  = '$' + '{{ steps.search.outputs.count }}';
+  const exprRepo   = '$' + '{{ github.repository_owner }}';
+  const exprRepoN  = '$' + '{{ github.event.repository.name }}';
+  const exprDate   = '$(date +%d.%m.%Y)';
+  const exprSecU   = '$' + '{{ secrets.MAIL_USER }}';
+  const exprSecP   = '$' + '{{ secrets.MAIL_PASS }}';
 
-on:
-  schedule:
-    - cron: '0 7 * * 1'  # Chaque lundi à 7h00 UTC
-  workflow_dispatch:
+  const yaml = [
+    'name: Veille HEP-VS \u2014 Alerte hebdomadaire',
+    '',
+    'on:',
+    '  schedule:',
+    "    - cron: '0 7 * * 1'  # Chaque lundi \u00e0 7h00 UTC",
+    '  workflow_dispatch:',
+    '',
+    'jobs:',
+    '  veille:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    "      - name: Recherche Entscheidsuche",
+    "        id: search",
+    "        run: |",
+    "          RESULT=$(curl -s -X POST https://entscheidsuche.ch/_search.php \\",
+    "            -H 'Content-Type: application/json' \\",
+    "            -d '{\"query\":{\"bool\":{\"should\":[{\"multi_match\":{\"query\":\"haute \u00e9cole p\u00e9dagogique\",\"fields\":[\"abstract.fr\",\"title.fr\"],\"type\":\"phrase\"}}],\"minimum_should_match\":1,\"filter\":[{\"range\":{\"date\":{\"gte\":\"now-7d/d\"}}}]}},\"size\":10,\"_source\":[\"date\",\"title\",\"reference\"],\"sort\":[{\"date\":{\"order\":\"desc\"}}]}')",
+    '          COUNT=$(echo "$RESULT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d[\'hits\'][\'total\'][\'value\'] if isinstance(d[\'hits\'][\'total\'],dict) else d[\'hits\'][\'total\'])" 2>/dev/null || echo "0")',
+    '          echo "count=$COUNT" >> $GITHUB_OUTPUT',
+    '',
+    '      - name: Envoyer alerte email',
+    "        if: steps.search.outputs.count != '0'",
+    '        uses: dawidd6/action-send-mail@v3',
+    '        with:',
+    '          server_address: smtp.gmail.com',
+    '          server_port: 587',
+    '          username: ' + exprSecU,
+    '          password: ' + exprSecP,
+    '          to: veille@hepvs.ch',
+    '          from: HEP-VS Veille Juridique',
+    '          subject: "[' + exprCount + ' d\u00e9cision(s)] Veille HEP \u2014 semaine du ' + exprDate + '"',
+    '          body: |',
+    '            Bonjour,',
+    '',
+    '            La veille automatique a d\u00e9tect\u00e9 ' + exprCount + ' nouvelle(s) d\u00e9cision(s)',
+    '            mentionnant les Hautes \u00c9coles P\u00e9dagogiques sur Entscheidsuche.ch.',
+    '',
+    '            Consultez la compilation : https://' + exprRepo + '.github.io/' + exprRepoN + '/',
+    '',
+    '            ---',
+    '            Veille juridique HEP-VS \u2014 mise \u00e0 jour automatique',
+  ].join('\n');
 
-jobs:
-  veille:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Recherche Entscheidsuche
-        id: search
-        run: |
-          RESULT=$(curl -s -X POST https://entscheidsuche.ch/_search.php \\
-            -H 'Content-Type: application/json' \\
-            -d '{"query":{"bool":{"should":[{"multi_match":{"query":"haute école pédagogique","fields":["abstract.fr","title.fr"],"type":"phrase"}}],"minimum_should_match":1,"filter":[{"range":{"date":{"gte":"now-7d/d"}}}]}},"size":10,"_source":["date","title","reference"],"sort":[{"date":{"order":"desc"}}]}')
-          COUNT=$(echo "$RESULT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['hits']['total']['value'] if isinstance(d['hits']['total'],dict) else d['hits']['total'])" 2>/dev/null || echo "0")
-          echo "count=$COUNT" >> $GITHUB_OUTPUT
-          echo "result=$RESULT" >> $GITHUB_OUTPUT
-
-      - name: Envoyer alerte email
-        if: steps.search.outputs.count != '0'
-        uses: dawidd6/action-send-mail@v3
-        with:
-          server_address: smtp.gmail.com
-          server_port: 587
-          username: \${{ secrets.MAIL_USER }}
-          password: \${{ secrets.MAIL_PASS }}
-          to: veille@hepvs.ch
-          from: HEP-VS Veille Juridique
-          subject: "[${{ steps.search.outputs.count }} décision(s)] Veille HEP — semaine du $(date +%d.%m.%Y)"
-          body: |
-            Bonjour,
-
-            La veille automatique a détecté \${{ steps.search.outputs.count }} nouvelle(s) décision(s)
-            mentionnant les Hautes Écoles Pédagogiques sur Entscheidsuche.ch.
-
-            Consultez la compilation : https://\${{ github.repository_owner }}.github.io/\${{ github.event.repository.name }}/
-
-            ---
-            Veille juridique HEP-VS — mise à jour automatique
-`;
-  const blob = new Blob([yaml],{type:'text/yaml'});
+  const blob = new Blob([yaml], {type: 'text/yaml'});
   const url  = URL.createObjectURL(blob);
   const a    = document.createElement('a');
-  a.href=url; a.download='veille-alerte.yml'; a.click();
+  a.href = url; a.download = 'veille-alerte.yml'; a.click();
   URL.revokeObjectURL(url);
-  toast('⬇️ veille-alerte.yml téléchargé — à placer dans .github/workflows/','success');
+  toast('\u2b07\ufe0f veille-alerte.yml t\u00e9l\u00e9charg\u00e9 \u2014 \u00e0 placer dans .github/workflows/', 'success');
 }
 
 // ════════════════════════════════════════════════════════
