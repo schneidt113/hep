@@ -652,6 +652,8 @@
 
       <div class="quick-actions">
         <a href="https://www.bger.ch" target="_blank" rel="noreferrer" class="action-btn secondary">🏛️ Tribunal fédéral</a>
+        <a href="https://jurisprudence.vs.ch" target="_blank" rel="noreferrer" class="action-btn secondary">⚖️ Jurisprudence VS</a>
+        <button onclick="openAddModalJuriVS()" class="action-btn secondary" title="Ajouter un arrêt trouvé sur jurisprudence.vs.ch">➕ Arrêt VS</button>
         <button onclick="openAddModal('juri')" class="action-btn primary">➕ Nouvel arrêt</button>
       </div>
 
@@ -1276,6 +1278,34 @@ function openAddModal(type, section) {
 }
 
 function closeEditModal() { document.getElementById('editModal').classList.remove('active'); }
+
+function openAddModalJuriVS() {
+  // Déterminer la section TC la plus récente disponible
+  const currentYear = new Date().getFullYear();
+  const tcKey = 'tc' + currentYear;
+  const fallback = JURI_SECTIONS.find(s => s.key.startsWith('tc')) ? JURI_SECTIONS.find(s => s.key.startsWith('tc')).key : 'tc2024';
+  const section = JURI_SECTIONS.find(s => s.key === tcKey) ? tcKey : fallback;
+
+  _editContext = { type: 'juri', id: null, defaultSection: section };
+  document.getElementById('edit-modal-title').textContent = '⚖️ Nouvel arrêt — Jurisprudence VS';
+  document.getElementById('btn-delete-entry').style.display = 'none';
+  document.getElementById('edit-form-content').innerHTML = juriForm(null, section);
+  document.getElementById('editModal').classList.add('active');
+
+  // Pré-remplissage des champs spécifiques Valais
+  document.getElementById('ef-type').value    = 'tc';
+  document.getElementById('ef-court').value   = 'Tribunal cantonal VS';
+  document.getElementById('ef-hep').value     = 'HEP-VS';
+  document.getElementById('ef-section').value = section;
+
+  // Cocher le badge "tc" par défaut
+  const tcCheckbox = document.querySelector('#edit-form-content input[type=checkbox][value="tc"]');
+  if (tcCheckbox) tcCheckbox.checked = true;
+
+  // Focus sur la référence
+  const refInput = document.getElementById('ef-ref');
+  if (refInput) refInput.focus();
+}
 
 function juriForm(e, defSec) {
   const secOpts = JURI_SECTIONS.map(s=>`<option value="${s.key}" ${(e?.section||defSec)===s.key?'selected':''}>${s.label.replace(/[^\x20-\x7E]/g,'').trim()}</option>`).join('');
