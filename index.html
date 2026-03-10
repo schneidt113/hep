@@ -875,24 +875,40 @@ function toggleSettings() {
 // ════════════════════════════════════════════════════════
 async function fetchData() {
   const bar = document.getElementById('sync-bar');
-  if (!ghConfig.owner || !ghConfig.repo) {
-    bar.textContent = 'Non configuré — données intégrées chargées';
-    bar.className = 'sync-bar';
-    return;
-  }
-  const url = `https://raw.githubusercontent.com/${ghConfig.owner}/${ghConfig.repo}/${ghConfig.branch}/${ghConfig.path}?t=${Date.now()}`;
+  bar.textContent = 'Chargement…'; bar.className = 'sync-bar pending';
+
+  // 1. Toujours essayer d'abord ./data.json (même répertoire GitHub Pages)
   try {
-    bar.textContent = 'Synchronisation…'; bar.className = 'sync-bar pending';
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    appData = await res.json();
-    bar.textContent = `✅ Synchronisé depuis GitHub — ${new Date().toLocaleTimeString('fr-CH')}`;
-    bar.className = 'sync-bar ok';
-    if (ghConfig.token) document.getElementById('btn-push').style.display = 'inline-flex';
-  } catch(e) {
-    bar.textContent = '❌ Impossible de charger : ' + e.message + ' — lecture seule';
-    bar.className = 'sync-bar err';
+    const res = await fetch('./data.json?t=' + Date.now());
+    if (res.ok) {
+      appData = await res.json();
+      bar.textContent = '✅ Données chargées';
+      bar.className = 'sync-bar ok';
+      if (ghConfig.token) document.getElementById('btn-push').style.display = 'inline-flex';
+      return;
+    }
+  } catch(e) {}
+
+  // 2. Si GitHub configuré, essayer raw.githubusercontent.com
+  if (ghConfig.owner && ghConfig.repo) {
+    const url = `https://raw.githubusercontent.com/${ghConfig.owner}/${ghConfig.repo}/${ghConfig.branch}/${ghConfig.path}?t=${Date.now()}`;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      appData = await res.json();
+      bar.textContent = `✅ Synchronisé depuis GitHub — ${new Date().toLocaleTimeString('fr-CH')}`;
+      bar.className = 'sync-bar ok';
+      if (ghConfig.token) document.getElementById('btn-push').style.display = 'inline-flex';
+      return;
+    } catch(e) {
+      bar.textContent = '❌ Chargement impossible : ' + e.message;
+      bar.className = 'sync-bar err';
+      return;
+    }
   }
+
+  bar.textContent = '⚠️ data.json introuvable — vérifiez le déploiement';
+  bar.className = 'sync-bar err';
 }
 
 // ════════════════════════════════════════════════════════
