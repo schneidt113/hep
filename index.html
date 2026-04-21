@@ -1702,42 +1702,70 @@ function stripHtml(s) { return (s||'').replace(/<[^>]+>/g,''); }
 function vparlIsAlreadyImported(result) {
   const nb = result.number || result.parl_process_number;
   const id = result.id;
+  const tc = result._type_class;
   return (appData.parlementaire || []).find(e =>
-    (nb && e.parlProcessNumber === nb) ||
-    (id && e._type_class === 'ParlProcess' && e.parlProcessId === id)
+    (tc === 'Document' && id && e.parlDocumentId === id) ||
+    (tc === 'ParlProcess' && id && e.parlProcessId === id) ||
+    (nb && e.parlProcessNumber === nb && tc !== 'Document')
   );
 }
 
-async function veilleParlSearch() {
+let _vparlPage = 1;
+let _vparlTotalPages = 1;
+let _vparlLastQuery = { keyword: '', objectType: '' };
+
+async function veilleParlSearch(page) {
   const btn = document.getElementById('vparl-search-btn');
   const keyword = document.getElementById('vp-keyword').value.trim() || 'HEP';
   const objectType = document.getElementById('vp-type').value;
   const statusEl = document.getElementById('vparl-status');
   const listEl   = document.getElementById('vparl-results');
+  const isSameQuery = _vparlLastQuery.keyword === keyword && _vparlLastQuery.objectType === objectType;
+  const targetPage = (typeof page === 'number' && isSameQuery) ? page : 1;
 
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>Recherche…';
   statusEl.style.display = 'block';
-  statusEl.textContent = 'Interrogation de parlement.vs.ch…';
+  statusEl.textContent = 'Interrogation de parlement.vs.ch… (page ' + targetPage + ')';
   listEl.innerHTML = '';
   _veilleParlResults = [];
 
   try {
     const qs = '?search_term=' + encodeURIComponent(keyword) +
                '&object_type=' + encodeURIComponent(objectType) +
-               '&locale=fr';
+               '&locale=fr' +
+               (targetPage > 1 ? '&page=' + targetPage : '');
     const data = await vparlFetch('/full_text_search' + qs);
     const hits = (data && data.results) || [];
     _veilleParlResults = hits;
-    statusEl.textContent = (data.total_entries || hits.length) + ' résultat(s) · affichés : ' + hits.length;
+    _vparlPage = data.current_page || targetPage;
+    _vparlTotalPages = data.total_pages || 1;
+    _vparlLastQuery = { keyword, objectType };
+    const total = data.total_entries || hits.length;
+    const from = (_vparlPage - 1) * (data.per_page || 20) + 1;
+    const to = from + hits.length - 1;
+    statusEl.textContent = total + ' résultat(s) · page ' + _vparlPage + '/' + _vparlTotalPages + ' (affichés ' + from + '–' + to + ')';
     if (!hits.length) { listEl.innerHTML = '<div class="empty-state">Aucun résultat.</div>'; return; }
-    listEl.innerHTML = hits.map((r, i) => renderVParlCard(r, i, objectType)).join('');
+    listEl.innerHTML = hits.map((r, i) => renderVParlCard(r, i, objectType)).join('') + renderVParlPager();
   } catch (e) {
     statusEl.innerHTML = '<span style="color:var(--err)">Erreur : ' + esc(e.message) + '</span> · Essaie un autre proxy CORS dans les réglages.';
   } finally {
     btn.disabled = false;
     btn.innerHTML = '🔍 Rechercher';
   }
+}
+
+function renderVParlPager() {
+  if (_vparlTotalPages <= 1) return '';
+  const prev = _vparlPage > 1
+    ? `<button class="btn-expand" onclick="veilleParlSearch(${_vparlPage - 1})">← Page précédente</button>`
+    : `<button class="btn-expand" disabled style="opacity:.4">← Précédente</button>`;
+  const next = _vparlPage < _vparlTotalPages
+    ? `<button class="btn-expand" onclick="veilleParlSearch(${_vparlPage + 1})">Page suivante →</button>`
+    : `<button class="btn-expand" disabled style="opacity:.4">Suivante →</button>`;
+  return `<div style="display:flex;gap:.5rem;justify-content:center;align-items:center;margin:.8rem 0;font-size:.8rem;color:var(--text-muted)">
+    ${prev}<span>Page ${_vparlPage} / ${_vparlTotalPages}</span>${next}
+  </div>`;
 }
 
 function renderVParlCard(r, i, objectType) {
@@ -1764,8 +1792,9 @@ function renderVParlCard(r, i, objectType) {
       ? `<button class="btn-add-veille" onclick="updateParlFromVeille(${i})" style="background:var(--info-bg);border-color:var(--info-brd);color:var(--info-clr)">🔄 Mettre à jour «${esc(existing.id)}»</button>`
       : `<button class="btn-add-veille" onclick="importParlFromVeille(${i})">➕ Importer comme nouveau document</button>`;
   } else if (typeClass === 'Document') {
-    actions = `<button class="btn-add-veille" onclick="openVParlDocument(${i})">📄 Ouvrir PDF</button>` +
-              (r.parl_process_id || number ? `<button class="btn-expand" onclick="linkDocToParl(${i})">🔗 Lier à un objet</button>` : '');
+    actions = `<button class="btn-add-veille" onclick="importDocumentFromVeille(${i})">➕ Importer</button>` +
+              `<button class="btn-expand" onclick="openVParlDocument(${i})">📄 Ouvrir PDF</button>` +
+              `<button class="btn-expand" onclick="linkDocToParl(${i})">🔗 Lier à un objet existant</button>`;
   } else {
     actions = publicUrl ? `<a href="${esc(publicUrl)}" target="_blank" rel="noreferrer" class="vcard-doc-link">🔗 parlement.vs.ch</a>` : '';
   }
@@ -1821,6 +1850,63 @@ function linkDocToParl(idx) {
 function importParlFromVeille(idx) {
   const r = _veilleParlResults[idx]; if (!r) return;
   importParlProcess(r);
+}
+
+async function importDocumentFromVeille(idx) {
+  const r = _veilleParlResults[idx]; if (!r) return;
+  const btn = event && event.target;
+  if (btn) { btn.disabled = true; btn.innerHTML = '⏳…'; }
+  try {
+    const doc = await vparlFetch('/document?id=' + r.id + '&locale=fr');
+    const title = stripHtml(doc.title || r.label || ('Document #' + r.id));
+    const num = doc.parl_process_number || '';
+    const att = (doc.attachment_versions || [])[0];
+    const pdfUrl = att && att.attachment_path;
+    const suggestedId = 'doc-' + (num ? num.toLowerCase().replace(/[^a-z0-9]+/g,'-') : r.id);
+    const docType = guessDocTypeFromTitle(title);
+    const entry = {
+      id: suggestedId,
+      parlDocumentId: r.id,
+      parlProcessNumber: num || undefined,
+      title,
+      docType,
+      status: 'adopte',
+      priority: 'medium',
+      section: 'direct',
+      date: doc.date || '',
+      authors: (doc.people || []).map(p => (p.first_name||'') + ' ' + (p.last_name||'')).filter(s=>s.trim()).join(', '),
+      vote: null,
+      description: '',
+      impacts: [],
+      financial: null,
+      officialUrl: pdfUrl || (num ? (VPARL_PUBLIC_BASE + '/parl_process/' + doc.parl_process_id) : null),
+      timeline: doc.date ? [{ date: doc.date, status: title, done: true }] : []
+    };
+    appData.parlementaire.unshift(entry);
+    renderAll(); markPending();
+    toast('✅ Document importé. Complète les champs via « Modifier ».', 'success');
+    _editContext = { type: 'parl', id: entry.id };
+    document.getElementById('edit-modal-title').textContent = '✏️ Compléter — ' + (num || title.slice(0,40));
+    document.getElementById('btn-delete-entry').style.display = 'inline-flex';
+    document.getElementById('edit-form-content').innerHTML = parlForm(entry);
+    document.getElementById('editModal').classList.add('active');
+    document.getElementById('vparl-results').innerHTML = _veilleParlResults.map((rr,i)=>renderVParlCard(rr,i,rr._type_class||'Document')).join('') + renderVParlPager();
+  } catch (e) {
+    toast('Erreur : ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function guessDocTypeFromTitle(title) {
+  const t = (title || '').toLowerCase();
+  if (/_rep|réponse|_rpt/.test(t)) return 'loi';
+  if (/_rap|rapport/.test(t))       return 'loi';
+  if (t.includes('accrédit'))       return 'accreditation';
+  if (t.includes('motion'))          return 'motion';
+  if (t.includes('postulat'))        return 'postulat';
+  if (t.includes('projet'))          return 'projet';
+  return 'postulat';
 }
 
 function importParlProcess(r) {
