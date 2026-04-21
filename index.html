@@ -708,8 +708,34 @@
       <div class="quick-actions">
         <a href="https://parlement.vs.ch" target="_blank" rel="noreferrer" class="action-btn secondary">🏛️ Parlement VS</a>
         <button onclick="toggleAllSections()" class="action-btn secondary">📋 Déplier/Replier</button>
+        <button onclick="toggleVeilleParl()" class="action-btn secondary" id="btn-toggle-vparl">🔄 Rechercher mises à jour</button>
         <button onclick="openAddModal('parl')" class="action-btn primary">➕ Nouveau document</button>
       </div>
+
+      <!-- Veille parlementaire (parlement.vs.ch) -->
+      <div id="vparl-panel" class="veille-panel" style="display:none;margin-top:.6rem">
+        <div class="search-row">
+          <div class="vf grow"><label for="vp-keyword">Mot-clé</label><input type="text" id="vp-keyword" value="HEP" placeholder="ex: HEP, pédagogie, enseignement" /></div>
+          <div class="vf"><label for="vp-type">Catégorie</label>
+            <select id="vp-type" style="width:220px">
+              <option value="ParlProcess">Objets parlementaires (postulats, motions…)</option>
+              <option value="Document">Documents (réponses CE, rapports…)</option>
+              <option value="ParlTransaction">Points à l'ordre du jour</option>
+            </select>
+          </div>
+          <button id="vparl-search-btn" onclick="veilleParlSearch()" aria-label="Lancer la recherche">🔍 Rechercher</button>
+        </div>
+        <div style="font-size:.72rem;color:var(--text-muted);margin-top:.5rem">Source : <code>parlement.vs.ch</code> via proxy CORS · <button onclick="toggleVParlProxy()" style="background:none;border:none;color:var(--accent);cursor:pointer;font-size:.72rem;padding:0;text-decoration:underline">configurer</button></div>
+        <div id="vparl-proxy-cfg" style="display:none;margin-top:.5rem;padding:.5rem;background:var(--bg-alt);border-radius:6px;font-size:.78rem">
+          <label for="vp-proxy" style="display:block;margin-bottom:.2rem;font-weight:600">Proxy CORS (préfixe URL)</label>
+          <input type="text" id="vp-proxy" style="width:100%;padding:.35rem .55rem;border:1.5px solid var(--border-mid);border-radius:6px;font-family:monospace;font-size:.76rem" />
+          <div style="font-size:.7rem;color:var(--text-muted);margin-top:.25rem">Par défaut : <code>https://api.codetabs.com/v1/proxy/?quest=</code>. Vide = appel direct (ne marchera que si CORS ouvert).</div>
+          <button onclick="saveVParlProxy()" style="margin-top:.35rem;padding:.3rem .7rem;background:var(--navy);color:#fff;border:none;border-radius:4px;font-size:.75rem;cursor:pointer">Enregistrer</button>
+        </div>
+      </div>
+      <div id="vparl-status" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.4rem;min-height:1em;display:none" aria-live="polite"></div>
+      <div id="vparl-results" style="margin-bottom:.8rem"></div>
+
       <div class="legend" role="legend" aria-label="Légende des priorités">
         <div class="legend-item"><span class="legend-dot dot-high" aria-hidden="true"></span><span>Impact élevé</span></div>
         <div class="legend-item"><span class="legend-dot dot-medium" aria-hidden="true"></span><span>Impact moyen</span></div>
@@ -808,7 +834,11 @@ let ghConfig = { owner:'', repo:'', branch:'main', path:'data.json', token:'' };
 let pendingChanges = false;
 let _editContext = { type:null, id:null };
 let _veilleResults = [];
+let _veilleParlResults = [];
 let _vExpanded = {};
+const VPARL_PROXY_DEFAULT = 'https://api.codetabs.com/v1/proxy/?quest=';
+const VPARL_API_BASE = 'https://parlement.vs.ch/api/fe/v1';
+const VPARL_PUBLIC_BASE = 'https://parlement.vs.ch/fr';
 let _activeFilters = { text:'', type:'', hep:'', tags:[] };
 let _reorderMode = {};
 let _allExp = true;
@@ -1625,6 +1655,275 @@ function toggleVAbs(i) {
   _vExpanded[i]=!_vExpanded[i];
   const el=document.getElementById('vabs-'+i);
   if(el) el.classList.toggle('open',!!_vExpanded[i]);
+}
+
+// ════════════════════════════════════════════════════════
+// VEILLE PARLEMENTAIRE (parlement.vs.ch)
+// ════════════════════════════════════════════════════════
+function getVParlProxy() {
+  const v = localStorage.getItem('vparlProxy');
+  return v===null ? VPARL_PROXY_DEFAULT : v;
+}
+
+function toggleVeilleParl() {
+  const p = document.getElementById('vparl-panel');
+  const show = p.style.display === 'none';
+  p.style.display = show ? 'block' : 'none';
+  if (show) {
+    document.getElementById('vp-proxy').value = getVParlProxy();
+    document.getElementById('vp-keyword').focus();
+  }
+}
+
+function toggleVParlProxy() {
+  const el = document.getElementById('vparl-proxy-cfg');
+  el.style.display = el.style.display === 'none' ? 'block' : 'none';
+}
+
+function saveVParlProxy() {
+  const v = document.getElementById('vp-proxy').value.trim();
+  localStorage.setItem('vparlProxy', v);
+  toast('✅ Proxy enregistré.', 'success');
+  document.getElementById('vparl-proxy-cfg').style.display = 'none';
+}
+
+function vparlFetch(path) {
+  const apiUrl = VPARL_API_BASE + path;
+  const proxy = getVParlProxy();
+  const url = proxy ? (proxy + encodeURIComponent(apiUrl)) : apiUrl;
+  return fetch(url).then(r => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  });
+}
+
+function stripHtml(s) { return (s||'').replace(/<[^>]+>/g,''); }
+
+function vparlIsAlreadyImported(result) {
+  const nb = result.number || result.parl_process_number;
+  const id = result.id;
+  return (appData.parlementaire || []).find(e =>
+    (nb && e.parlProcessNumber === nb) ||
+    (id && e._type_class === 'ParlProcess' && e.parlProcessId === id)
+  );
+}
+
+async function veilleParlSearch() {
+  const btn = document.getElementById('vparl-search-btn');
+  const keyword = document.getElementById('vp-keyword').value.trim() || 'HEP';
+  const objectType = document.getElementById('vp-type').value;
+  const statusEl = document.getElementById('vparl-status');
+  const listEl   = document.getElementById('vparl-results');
+
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>Recherche…';
+  statusEl.style.display = 'block';
+  statusEl.textContent = 'Interrogation de parlement.vs.ch…';
+  listEl.innerHTML = '';
+  _veilleParlResults = [];
+
+  try {
+    const qs = '?search_term=' + encodeURIComponent(keyword) +
+               '&object_type=' + encodeURIComponent(objectType) +
+               '&locale=fr';
+    const data = await vparlFetch('/full_text_search' + qs);
+    const hits = (data && data.results) || [];
+    _veilleParlResults = hits;
+    statusEl.textContent = (data.total_entries || hits.length) + ' résultat(s) · affichés : ' + hits.length;
+    if (!hits.length) { listEl.innerHTML = '<div class="empty-state">Aucun résultat.</div>'; return; }
+    listEl.innerHTML = hits.map((r, i) => renderVParlCard(r, i, objectType)).join('');
+  } catch (e) {
+    statusEl.innerHTML = '<span style="color:var(--err)">Erreur : ' + esc(e.message) + '</span> · Essaie un autre proxy CORS dans les réglages.';
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '🔍 Rechercher';
+  }
+}
+
+function renderVParlCard(r, i, objectType) {
+  const label = stripHtml(r.label || r.title || '');
+  const number = r.number || r.parl_process_number || '';
+  const category = (r.category && (r.category.label || r.category)) || r.parl_process_category_label || '';
+  const date = r.date || r.deposit_date || r.parl_session_label || '';
+  const stage = r.current_stage_type && (r.current_stage_type.value || r.current_stage_type);
+  const nextDate = r.next_stage_date;
+  const nextStage = r.next_stage_type && (r.next_stage_type.value || r.next_stage_type);
+  const typeClass = r._type_class || objectType;
+  const existing = vparlIsAlreadyImported(r);
+  const publicUrl = number ? (VPARL_PUBLIC_BASE + '/parl_process/' + r.id) : null;
+
+  const badges = [
+    category ? `<span class="vcard-court" style="background:#1E3A8A;color:#DBEAFE">${esc(category)}</span>` : '',
+    number   ? `<span class="vcard-ref">${esc(number)}</span>` : '',
+    stage    ? `<span class="vcard-ref" title="Étape actuelle">🔸 ${esc(stage)}</span>` : '',
+  ].filter(Boolean).join(' ');
+
+  let actions = '';
+  if (typeClass === 'ParlProcess') {
+    actions = existing
+      ? `<button class="btn-add-veille" onclick="updateParlFromVeille(${i})" style="background:var(--info-bg);border-color:var(--info-brd);color:var(--info-clr)">🔄 Mettre à jour «${esc(existing.id)}»</button>`
+      : `<button class="btn-add-veille" onclick="importParlFromVeille(${i})">➕ Importer comme nouveau document</button>`;
+  } else if (typeClass === 'Document') {
+    actions = `<button class="btn-add-veille" onclick="openVParlDocument(${i})">📄 Ouvrir PDF</button>` +
+              (r.parl_process_id || number ? `<button class="btn-expand" onclick="linkDocToParl(${i})">🔗 Lier à un objet</button>` : '');
+  } else {
+    actions = publicUrl ? `<a href="${esc(publicUrl)}" target="_blank" rel="noreferrer" class="vcard-doc-link">🔗 parlement.vs.ch</a>` : '';
+  }
+
+  return `<div class="vcard" style="border-left-color:${existing ? '#059669' : '#C8102E'}">
+    <div class="vcard-header">
+      <div style="display:flex;gap:.4rem;flex-wrap:wrap;align-items:center">${badges}</div>
+      <span class="vcard-date">${esc(date)}</span>
+    </div>
+    <div class="vcard-title">${esc(label)}</div>
+    ${nextDate || nextStage ? `<div style="font-size:.73rem;color:var(--text-muted);margin-bottom:.35rem">⏭️ Prochaine étape : ${esc(nextStage||'?')}${nextDate?` (${esc(nextDate)})`:''}</div>` : ''}
+    ${existing ? `<div style="font-size:.72rem;color:var(--success);margin-bottom:.35rem">✓ Déjà dans la compilation (${esc(existing.id)})</div>` : ''}
+    <div class="vcard-actions">${actions}</div>
+  </div>`;
+}
+
+function openVParlDocument(idx) {
+  const r = _veilleParlResults[idx]; if (!r) return;
+  const proxy = getVParlProxy();
+  const apiUrl = VPARL_API_BASE + '/document?id=' + r.id + '&locale=fr';
+  const url = proxy ? (proxy + encodeURIComponent(apiUrl)) : apiUrl;
+  fetch(url).then(x=>x.json()).then(doc => {
+    const v = doc && doc.attachment_versions && doc.attachment_versions[0];
+    if (v && v.attachment_path) window.open(v.attachment_path, '_blank');
+    else toast('Pas de fichier attaché trouvé.', 'error');
+  }).catch(e => toast('Erreur : ' + e.message, 'error'));
+}
+
+function linkDocToParl(idx) {
+  const r = _veilleParlResults[idx]; if (!r) return;
+  const proxy = getVParlProxy();
+  const apiUrl = VPARL_API_BASE + '/document?id=' + r.id + '&locale=fr';
+  const url = proxy ? (proxy + encodeURIComponent(apiUrl)) : apiUrl;
+  fetch(url).then(x=>x.json()).then(doc => {
+    const num = doc.parl_process_number;
+    if (!num) { toast('Ce document n\'est rattaché à aucun objet parlementaire.', 'error'); return; }
+    const entry = (appData.parlementaire||[]).find(e => e.parlProcessNumber === num);
+    if (!entry) {
+      if (!confirm('Objet ' + num + ' absent de la compilation. L\'ajouter maintenant ?')) return;
+      importParlProcess({ id: doc.parl_process_id, number: num, label: doc.title || '' });
+      return;
+    }
+    const v = doc.attachment_versions && doc.attachment_versions[0];
+    const line = (doc.date || '') + '|' + stripHtml(doc.title || ('Document #' + doc.id)) + '|1';
+    entry.timeline = entry.timeline || [];
+    entry.timeline.push({ date: doc.date || '', status: stripHtml(doc.title || ('Doc ' + doc.id)), done: true, url: v && v.attachment_path });
+    entry.timeline.sort((a,b) => (a.date||'').localeCompare(b.date||''));
+    renderAll(); markPending();
+    toast('✅ Document ajouté à la timeline de ' + entry.id, 'success');
+  }).catch(e => toast('Erreur : ' + e.message, 'error'));
+}
+
+function importParlFromVeille(idx) {
+  const r = _veilleParlResults[idx]; if (!r) return;
+  importParlProcess(r);
+}
+
+function importParlProcess(r) {
+  const number = r.number || r.parl_process_number || ('parl-' + r.id);
+  const label = stripHtml(r.label || r.title || '');
+  const category = (r.category && (r.category.label || r.category)) || r.parl_process_category_label || '';
+  const suggestedId = 'parl-' + number.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'');
+  const docType = guessDocType(category);
+  const stage = r.current_stage_type && (r.current_stage_type.value || r.current_stage_type);
+  const status = /archive|answered|executed/i.test(stage) ? 'adopte' : 'encours';
+
+  const entry = {
+    id: suggestedId,
+    parlProcessId: r.id,
+    parlProcessNumber: number,
+    title: label,
+    docType,
+    status,
+    priority: 'medium',
+    section: 'direct',
+    date: number || '',
+    authors: '',
+    vote: null,
+    description: '',
+    impacts: [],
+    financial: null,
+    officialUrl: VPARL_PUBLIC_BASE + '/parl_process/' + r.id,
+    timeline: stage ? [{ date: '', status: 'État actuel : ' + stage, done: true }] : []
+  };
+  appData.parlementaire.unshift(entry);
+  renderAll(); markPending();
+  toast('✅ Entrée créée. Complète les champs via « Modifier ».', 'success');
+  // Open edit modal immediately
+  _editContext = { type: 'parl', id: entry.id };
+  document.getElementById('edit-modal-title').textContent = '✏️ Compléter — ' + number;
+  document.getElementById('btn-delete-entry').style.display = 'inline-flex';
+  document.getElementById('edit-form-content').innerHTML = parlForm(entry);
+  document.getElementById('editModal').classList.add('active');
+}
+
+function guessDocType(category) {
+  const c = (category || '').toLowerCase();
+  if (c.includes('motion'))       return 'motion';
+  if (c.includes('postulat'))     return 'postulat';
+  if (c.includes('interpell'))    return 'motion';
+  if (c.includes('projet') || c.includes('loi')) return 'loi';
+  if (c.includes('accrédit'))     return 'accreditation';
+  return 'postulat';
+}
+
+async function updateParlFromVeille(idx) {
+  const r = _veilleParlResults[idx]; if (!r) return;
+  const existing = vparlIsAlreadyImported(r); if (!existing) return;
+  const btn = event && event.target;
+  if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Actualisation…'; }
+  try {
+    // Fetch process detail for fresh stage info
+    const detail = await vparlFetch('/parl_process?id=' + r.id + '&locale=fr');
+    const newStage = detail.current_stage_type && (detail.current_stage_type.value || detail.current_stage_type);
+    const nextStage = detail.next_stage_type && (detail.next_stage_type.value || detail.next_stage_type);
+    const nextDate = detail.next_stage_date;
+    existing.parlProcessId = detail.id;
+    existing.parlProcessNumber = detail.number || existing.parlProcessNumber;
+    existing.timeline = existing.timeline || [];
+    const today = new Date().toISOString().slice(0,10);
+    const stageLine = 'État ' + today + ' : ' + (newStage || '?');
+    if (!existing.timeline.some(t => t.status === stageLine)) {
+      existing.timeline.push({ date: today, status: stageLine, done: true });
+    }
+    if (nextStage && nextDate) {
+      const nextLine = 'Prévu : ' + nextStage;
+      if (!existing.timeline.some(t => t.date === nextDate && t.status === nextLine)) {
+        existing.timeline.push({ date: nextDate, status: nextLine, done: false });
+      }
+    }
+    if (/archive|answered|executed/i.test(newStage||'')) existing.status = 'adopte';
+
+    // Try to fetch attached documents (réponse CE etc.)
+    try {
+      const docs = await vparlFetch('/full_text_search?search_term=' + encodeURIComponent(existing.parlProcessNumber||'HEP') + '&object_type=Document&locale=fr');
+      const matching = (docs.results||[]).filter(d => stripHtml(d.label||'').includes(existing.parlProcessNumber));
+      let added = 0;
+      for (const d of matching) {
+        const line = 'Doc : ' + stripHtml(d.label||'');
+        if (!existing.timeline.some(t => t.status === line)) {
+          existing.timeline.push({ date: d.date || '', status: line, done: true });
+          added++;
+        }
+      }
+      if (added) toast('✅ Étape actualisée + ' + added + ' document(s) liés ajoutés.', 'success');
+      else toast('✅ Étape actualisée.', 'success');
+    } catch (_) {
+      toast('✅ Étape actualisée (documents non récupérés).', 'success');
+    }
+    existing.timeline.sort((a,b) => (a.date||'').localeCompare(b.date||''));
+    renderAll(); markPending();
+    // refresh veille cards
+    document.getElementById('vparl-results').innerHTML = _veilleParlResults.map((rr,i)=>renderVParlCard(rr,i,rr._type_class||'ParlProcess')).join('');
+  } catch (e) {
+    toast('Erreur : ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 // ════════════════════════════════════════════════════════
